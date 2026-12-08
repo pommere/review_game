@@ -213,48 +213,37 @@ def find_local_vocab_file():
 # ---------------------------------------------------------------------------
 # 3. Hint & Partial-Definition Helpers
 # ---------------------------------------------------------------------------
-def make_partial_definition(term, definition, seed=42):
-    tokens = re.split(r"(\$\$[\s\S]*?\$\$|\$[^$]+\$|`[^`]+`)", definition)
-    term_words = {w.lower() for w in re.findall(r"[A-Za-z]{3,}", term)}
-
-    candidates = []
-    for idx, tok in enumerate(tokens):
-        if idx % 2 == 1:
-            continue
-        for m in re.finditer(r"\b([A-Za-z]{5,})\b", tok):
-            w = m.group(1)
-            wl = w.lower()
-            if wl not in STOPWORDS and wl not in term_words:
-                candidates.append((idx, m.start(), m.end(), w))
-
+def make_multiple_choice_options(current_card, deck, seed=42):
+    """Return a shuffled list of 4 reasonable term choices (including the answer)."""
     rng = random.Random(seed)
-    n_blank = min(4, max(1, len(candidates) // 3)) if candidates else 0
-    chosen = set()
-    if candidates and n_blank > 0:
-        seen_w = set()
-        shuffled = candidates[:]
-        rng.shuffle(shuffled)
-        for c in shuffled:
-            if c[3].lower() not in seen_w:
-                chosen.add((c[0], c[1], c[2]))
-                seen_w.add(c[3].lower())
-                if len(chosen) >= n_blank:
-                    break
+    current_term = current_card["term"]
+    current_key = current_term.lower()
 
-    out_tokens = []
-    for idx, tok in enumerate(tokens):
-        if idx % 2 == 1:
-            out_tokens.append(tok)
+    same_unit_pool = []
+    other_pool = []
+    seen = {current_key}
+
+    for entry in deck:
+        t = entry["term"]
+        k = t.lower()
+        if k in seen:
             continue
+        seen.add(k)
+        if entry["unit"] == current_card["unit"]:
+            same_unit_pool.append(t)
+        else:
+            other_pool.append(t)
 
-        def repl(m):
-            w = m.group(0)
-            if (idx, m.start(), m.end()) in chosen or w.lower() in term_words:
-                return "`______`"
-            return w
+    rng.shuffle(same_unit_pool)
+    rng.shuffle(other_pool)
 
-        out_tokens.append(re.sub(r"\b[A-Za-z]{4,}\b", repl, tok))
-    return "".join(out_tokens)
+    distractors = same_unit_pool[:3]
+    if len(distractors) < 3:
+        distractors.extend(other_pool[: 3 - len(distractors)])
+
+    choices = [current_term] + distractors
+    rng.shuffle(choices)
+    return choices
 
 
 def extract_spark_keywords(term, definition):
@@ -504,24 +493,24 @@ if st.session_state.current_card_idx is not None:
         st.markdown(opt["spark_template"].format(keywords=kw_str))
 
     # Partial Definition Puzzle Lifeline
-    with st.expander("🧩 Group totally stumped? Read Partial Definition Hint aloud"):
-        partial = make_partial_definition(
-            card["term"],
-            card["definition"],
+    # Multiple-Choice Lifeline ("Group totally stumped?")
+    with st.expander("🧩 Group totally stumped? Read 4 choices aloud (+1 pt)"):
+        choices = make_multiple_choice_options(
+            card,
+            filtered_deck,
             seed=st.session_state.current_card_idx,
         )
-        st.caption("Read this fill-in-the-blank version out loud so the table can solve it together:")
-        st.markdown(partial)
+        labels = ["A", "B", "C", "D"]
+        st.caption("Read these 4 terms out loud as multiple-choice options (correct answer is shown below for you):")
+        for lbl, choice in zip(labels, choices):
+            marker = " ✅" if choice == card["term"] else ""
+            st.markdown(f"- **{lbl}. {choice}{marker}")
 
-    # Quick Table Score Buttons
-    st.divider()
-    c_win, c_miss = st.columns(2)
-    with c_win:
-        if st.button("✅ Guessed It! (+1 pt)", use_container_width=True):
+        if st.button("🙌 Got It From Choices! (+1 pt)", use_container_width=True, key="mc_win_btn"):
             st.session_state.score += 1
             st.session_state.played += 1
             st.session_state.streak += 1
-            st.session_state.history.append((card["term"], "✅ Guessed", opt["icon"]))
+            st.session_state.history.append((card["term"], "✅ MC (+1)", opt["icon"]))
             if remaining_indices:
                 draw_next_card()
                 suffix = " — Here's your next card!"
@@ -530,7 +519,28 @@ if st.session_state.current_card_idx is not None:
                 suffix = " — Deck complete!"
             st.session_state.last_feedback = (
                 "success",
-                f"Nice! **{card['term']}** solved! (+1 pt · Streak: {st.session_state.streak} 🔥){suffix}",
+                f"Nice teamwork on ! (+1 pt · Streak: {st.session_state.streak} 🔥){suffix}",
+            )
+            st.rerun()
+
+    # Quick Table Score Buttons
+    st.divider()
+    c_win, c_miss = st.columns(2)
+    with c_win:
+        if st.button("✅ Guessed It! (+2 pts)", use_container_width=True):
+            st.session_state.score += 2
+            st.session_state.played += 1
+            st.session_state.streak += 1
+            st.session_state.history.append((card["term"], "✅ Guessed (+2)", opt["icon"]))
+            if remaining_indices:
+                draw_next_card()
+                suffix = " — Here's your next card!"
+            else:
+                st.session_state.current_card_idx = None
+                suffix = " — Deck complete!"
+            st.session_state.last_feedback = (
+                "success",
+                f"Nice!  solved! (+2 pts · Streak: {st.session_state.streak} 🔥){suffix}",
             )
             st.rerun()
     with c_miss:
@@ -545,7 +555,7 @@ if st.session_state.current_card_idx is not None:
                 st.session_state.current_card_idx = None
             st.session_state.last_feedback = (
                 "info",
-                f"**{card['term']}** logged! {prompt}",
+                f"** logged! {prompt}",
             )
             st.rerun()
 
