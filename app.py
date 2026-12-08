@@ -213,51 +213,58 @@ def find_local_vocab_file():
 # ---------------------------------------------------------------------------
 # 3. Hint & Partial-Definition Helpers
 # ---------------------------------------------------------------------------
-def make_multiple_choice_options(current_card, deck, seed=42):
-    """Return a shuffled list of 4 reasonable term choices (including the answer)."""
+def make_multiple_choice_options(current_card, pool_entries, seed=42):
+    """Return 4 shuffled choices prioritizing the same day & unit, then same unit."""
     rng = random.Random(seed)
     current_term = current_card["term"]
     current_key = current_term.lower()
+    current_unit = current_card["unit"]
+    current_day = current_card["day"]
+    is_multi_word = len(current_term.split()) > 1
 
+    same_day_pool = []
     same_unit_pool = []
     other_pool = []
     seen = {current_key}
 
-    for entry in deck:
+    for entry in pool_entries:
         t = entry["term"]
         k = t.lower()
         if k in seen:
             continue
         seen.add(k)
-        if entry["unit"] == current_card["unit"]:
+
+        if entry["unit"] == current_unit and entry["day"] == current_day:
+            same_day_pool.append(t)
+        elif entry["unit"] == current_unit:
             same_unit_pool.append(t)
         else:
             other_pool.append(t)
 
-    rng.shuffle(same_unit_pool)
-    rng.shuffle(other_pool)
+    def pick_from(candidates, needed):
+        if needed <= 0 or not candidates:
+            return []
+        # Prefer matching whether the term is single-word or multi-word when possible
+        matching_style = [c for c in candidates if (len(c.split()) > 1) == is_multi_word]
+        other_style = [c for c in candidates if (len(c.split()) > 1) != is_multi_word]
+        rng.shuffle(matching_style)
+        rng.shuffle(other_style)
+        ordered = matching_style + other_style
+        return ordered[:needed]
 
-    distractors = same_unit_pool[:3]
-    if len(distractors) < 3:
-        distractors.extend(other_pool[: 3 - len(distractors)])
+    distractors = []
+    for tier in (same_day_pool, same_unit_pool, other_pool):
+        if len(distractors) >= 3:
+            break
+        needed = 3 - len(distractors)
+        picks = pick_from(tier, needed)
+        # Avoid re-picking anything already added
+        picks = [p for p in picks if p.lower() not in {d.lower() for d in distractors}]
+        distractors.extend(picks)
 
-    choices = [current_term] + distractors
+    choices = [current_term] + distractors[:3]
     rng.shuffle(choices)
     return choices
-
-
-def extract_spark_keywords(term, definition):
-    no_math = re.sub(r"\$\$[\s\S]*?\$\$|\$[^$]+\$|`[^`]+`", " ", definition)
-    no_md = no_math.replace("**", "").replace("*", "")
-    term_words = {w.lower() for w in re.findall(r"[A-Za-z]{3,}", term)}
-    words = []
-    seen = set()
-    for w in re.findall(r"\b[A-Za-z]{4,}\b", no_md):
-        wl = w.lower()
-        if wl not in STOPWORDS and wl not in term_words and wl not in seen:
-            seen.add(wl)
-            words.append(wl)
-    return words[:4]
 
 
 # ---------------------------------------------------------------------------
@@ -413,6 +420,18 @@ def draw_next_card():
     st.session_state.current_option_idx = random.randrange(len(CLUE_OPTIONS))
     st.session_state.last_feedback = None
 
+def extract_spark_keywords(term, definition):
+    no_math = re.sub(r"\$\$[\s\S]*?\$\$|\$[^$]+\$|`[^`]+`", " ", definition)
+    no_md = no_math.replace("**", "").replace("*", "")
+    term_words = {w.lower() for w in re.findall(r"[A-Za-z]{3,}", term)}
+    words = []
+    seen = set()
+    for w in re.findall(r"\b[A-Za-z]{4,}\b", no_md):
+        wl = w.lower()
+        if wl not in STOPWORDS and wl not in term_words and wl not in seen:
+            seen.add(wl)
+            words.append(wl)
+    return words[:4]
 
 # Top bar: remaining count + reset + Draw button
 col_info, col_reset = st.columns([3, 1])
@@ -497,7 +516,7 @@ if st.session_state.current_card_idx is not None:
     with st.expander("🧩 Group totally stumped? Read 4 choices aloud (+1 pt)"):
         choices = make_multiple_choice_options(
             card,
-            filtered_deck,
+            all_entries,
             seed=st.session_state.current_card_idx,
         )
         labels = ["A", "B", "C", "D"]
